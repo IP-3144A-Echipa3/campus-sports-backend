@@ -10,6 +10,20 @@ exports.getTerenuri = async (req, res) => {
   }
 };
 
+// GET /api/terenuri/:id
+exports.getTerenById = async (req, res) => {
+  try {
+    const teren = await Teren.findByPk(req.params.id);
+    if (!teren) {
+      return res.status(404).json({ error: 'Terenul nu a fost găsit.' });
+    }
+    res.status(200).json(teren);
+  } catch (error) {
+    console.error('Error retrieving teren:', error);
+    res.status(500).json({ error: 'Server error retrieving teren' });
+  }
+};
+
 // POST /api/terenuri
 exports.createTeren = async (req, res) => {
   try {

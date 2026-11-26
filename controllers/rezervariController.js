@@ -19,61 +19,87 @@ exports.getAllRezervari = async (req, res) => {
 // POST /api/rezervari
 exports.createRezervare = async (req, res) => {
   try {
-    const { UtilizatorID, TerenID, OraStart, OraFinal } = req.body;
+    const { UtilizatorID, TerenID, OraStart, OraFinal, Status } = req.body;
 
-    const start = new Date(OraStart);
-    const end = new Date(OraFinal);
-
-    if (isNaN(start.getTime()) || isNaN(end.getTime()) || end <= start) {
-      return res.status(400).json({ error: 'Intervalul orar este invalid.' });
+    if (!UtilizatorID || !TerenID || !OraStart || !OraFinal) {
+      return res.status(400).json({ error: 'Toate câmpurile sunt obligatorii.' });
     }
 
-    // 1. Verify user and field exist
-    const [utilizator, teren] = await Promise.all([
-      Utilizator.findByPk(UtilizatorID),
-      Teren.findByPk(TerenID),
-    ]);
+    const startDate = new Date(OraStart);
+    const endDate = new Date(OraFinal);
 
-    if (!utilizator) {
-      return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
+    if (isNaN(startDate) || isNaN(endDate) || startDate >= endDate) {
+      return res.status(400).json({ error: 'Interval orar invalid.' });
     }
+
+    if (startDate <= new Date()) {
+      return res.status(400).json({ error: 'Nu poți face o rezervare în trecut.' });
+    }
+
+    const teren = await Teren.findByPk(TerenID);
     if (!teren) {
       return res.status(404).json({ error: 'Terenul nu a fost găsit.' });
     }
     if (!teren.Disponibil) {
-      return res.status(400).json({ error: 'Acest teren este momentan indisponibil.' });
+      return res.status(400).json({ error: 'Terenul este indisponibil momentan.' });
     }
 
-    // 2. Check for overlapping non-cancelled bookings on the same field
-    const overlapping = await Rezervare.findOne({
+    // Check existing active (confirmed) bookings on this field
+    const overlappingConfirmed = await Rezervare.findOne({
       where: {
         TerenID,
-        Status: { [Op.ne]: 'Anulata' },
-        [Op.and]: [
-          { OraStart: { [Op.lt]: end } },
-          { OraFinal: { [Op.gt]: start } },
-        ],
+        Status: 'Confirmata',
+        OraStart: { [Op.lt]: endDate },
+        OraFinal: { [Op.gt]: startDate },
       },
     });
 
-    if (overlapping) {
+    // If user explicitly requests waitlist, allow it when slot is already confirmed
+    if (Status === 'In Asteptare') {
+      const alreadyWaiting = await Rezervare.findOne({
+        where: {
+          TerenID,
+          UtilizatorID,
+          Status: { [Op.ne]: 'Anulata' },
+          OraStart: { [Op.lt]: endDate },
+          OraFinal: { [Op.gt]: startDate },
+        },
+      });
+
+      if (alreadyWaiting) {
+        return res.status(409).json({
+          error: 'Ai deja o rezervare sau ești deja pe lista de așteptare pentru acest interval.',
+        });
+      }
+
+      const waitlistRez = await Rezervare.create({
+        UtilizatorID,
+        TerenID,
+        OraStart: startDate,
+        OraFinal: endDate,
+        Status: 'In Asteptare',
+      });
+      return res.status(201).json(waitlistRez);
+    }
+
+    // Standard confirmed booking check
+    if (overlappingConfirmed) {
       return res.status(409).json({
-        error: 'Terenul este deja rezervat în acest interval orar.',
+        error: 'Terenul este deja rezervat în acest interval orar. Poți intra pe lista de așteptare.',
       });
     }
 
-    // 3. Create the booking
     const newRezervare = await Rezervare.create({
       UtilizatorID,
       TerenID,
-      OraStart: start,
-      OraFinal: end,
+      OraStart: startDate,
+      OraFinal: endDate,
       Status: 'Confirmata',
     });
 
     res.status(201).json(newRezervare);
   } catch (error) {
-    console.error('Error creating rezervare:', error);
+    console.error('Error creating reservation:', error);
     res.status(500).json({ error: 'Eroare la crearea rezervării.' });
   }
 };

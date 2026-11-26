@@ -22,6 +22,27 @@ exports.registerUser = async (req, res) => {
   }
 };
 
+// POST /api/utilizatori/login
+exports.loginUser = async (req, res) => {
+  try {
+    const email = req.body.Email || req.body.email;
+
+    if (!email) {
+      return res.status(400).json({ error: 'Te rugăm să introduci adresa de email.' });
+    }
+
+    const user = await Utilizator.findOne({ where: { Email: email.trim() } });
+    if (!user) {
+      return res.status(404).json({ error: 'Nu există niciun cont cu acest email.' });
+    }
+
+    res.status(200).json(user);
+  } catch (error) {
+    console.error('Error logging in:', error);
+    res.status(500).json({ error: 'Eroare la autentificare.' });
+  }
+};
+
 // GET /api/utilizatori
 exports.getAllUsers = async (req, res) => {
   try {
