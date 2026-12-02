@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ override: true });
 const express = require('express');
 const cors = require('cors');
 const sequelize = require('./config/database');
@@ -15,7 +15,7 @@ app.use(express.json());
 // Routes
 app.use('/api/terenuri', terenRoutes);
 app.use('/api/utilizatori', utilizatorRoutes);
-app.use('/api/rezervari', rezervariRoutes);
+app.use('/api/rezervari', rezervariRoutes); 
 
 const PORT = process.env.PORT || 3000;
 

@@ -1,15 +1,28 @@
+require('dotenv').config({ override: true });
 const { Sequelize } = require('sequelize');
-require('dotenv').config();
+
+const dbPassword = String(process.env.DB_PASSWORD ?? process.env.DB_PASS ?? '');
+const useSSL =
+  process.env.DB_SSL === 'true' ||
+  (process.env.DB_HOST && process.env.DB_HOST !== 'localhost');
 
 const sequelize = new Sequelize(
   process.env.DB_NAME,
   process.env.DB_USER,
-  process.env.DB_PASSWORD,
+  dbPassword,
   {
-    host: process.env.DB_HOST,
-    port: process.env.DB_PORT || 5432,
+    host: process.env.DB_HOST || 'localhost',
+    port: Number(process.env.DB_PORT) || 5432,
     dialect: 'postgres',
-    logging: false, // Set to console.log to see raw SQL queries
+    logging: false,
+    dialectOptions: useSSL
+      ? {
+          ssl: {
+            require: true,
+            rejectUnauthorized: false,
+          },
+        }
+      : {},
   }
 );
 
