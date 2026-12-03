@@ -1,5 +1,10 @@
 require('dotenv').config({ override: true });
 const { Sequelize } = require('sequelize');
+const pg = require('pg');
+
+// Return raw database timestamp strings without Node/UTC offset shifting
+pg.types.setTypeParser(1114, (str) => str);
+pg.types.setTypeParser(1184, (str) => str);
 
 const dbPassword = String(process.env.DB_PASSWORD ?? process.env.DB_PASS ?? '');
 const useSSL =
@@ -14,6 +19,7 @@ const sequelize = new Sequelize(
     host: process.env.DB_HOST || 'localhost',
     port: Number(process.env.DB_PORT) || 5432,
     dialect: 'postgres',
+    timezone: '+00:00',
     logging: false,
     dialectOptions: useSSL
       ? {
