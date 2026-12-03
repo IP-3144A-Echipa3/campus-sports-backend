@@ -26,7 +26,7 @@ const Utilizator = sequelize.define('Utilizator', {
   },
   TipUser: {
     type: DataTypes.STRING(50),
-    defaultValue: 'Client',
+    defaultValue: 'Student',
     field: 'tipuser',
   },
   DataCreare: {
