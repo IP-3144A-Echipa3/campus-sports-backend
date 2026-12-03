@@ -24,12 +24,12 @@ const Rezervare = sequelize.define('Rezervare', {
     field: 'datacreare',
   },
   OraStart: {
-    type: DataTypes.DATE,
+    type: DataTypes.STRING,
     allowNull: false,
     field: 'orastart',
   },
   OraFinal: {
-    type: DataTypes.DATE,
+    type: DataTypes.STRING,
     allowNull: false,
     field: 'orafinal',
   },

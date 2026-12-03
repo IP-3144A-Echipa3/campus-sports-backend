@@ -16,6 +16,19 @@ exports.getAllRezervari = async (req, res) => {
   }
 };
 
+// Helper to keep wall-clock "YYYY-MM-DD HH:mm:ss" without UTC shifting
+function toPlainTimestamp(val) {
+  const str = String(val || '').trim();
+  const match = str.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/);
+  if (match) {
+    return `${match[1]} ${match[2]}:${match[3] || '00'}`;
+  }
+  const d = new Date(val);
+  if (isNaN(d)) return null;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 // POST /api/rezervari
 exports.createRezervare = async (req, res) => {
   try {
@@ -25,10 +38,12 @@ exports.createRezervare = async (req, res) => {
       return res.status(400).json({ error: 'Toate câmpurile sunt obligatorii.' });
     }
 
-    const startDate = new Date(OraStart);
-    const endDate = new Date(OraFinal);
+    const plainStart = toPlainTimestamp(OraStart);
+    const plainFinal = toPlainTimestamp(OraFinal);
+    const startDate = new Date(plainStart.replace(' ', 'T'));
+    const endDate = new Date(plainFinal.replace(' ', 'T'));
 
-    if (isNaN(startDate) || isNaN(endDate) || startDate >= endDate) {
+    if (!plainStart || !plainFinal || isNaN(startDate) || isNaN(endDate) || startDate >= endDate) {
       return res.status(400).json({ error: 'Interval orar invalid.' });
     }
 
@@ -44,13 +59,13 @@ exports.createRezervare = async (req, res) => {
       return res.status(400).json({ error: 'Terenul este indisponibil momentan.' });
     }
 
-    // Check existing active (confirmed) bookings on this field
+    // Check existing active (confirmed) bookings using plain strings
     const overlappingConfirmed = await Rezervare.findOne({
       where: {
         TerenID,
         Status: 'Confirmata',
-        OraStart: { [Op.lt]: endDate },
-        OraFinal: { [Op.gt]: startDate },
+        OraStart: { [Op.lt]: plainFinal },
+        OraFinal: { [Op.gt]: plainStart },
       },
     });
 
@@ -61,8 +76,8 @@ exports.createRezervare = async (req, res) => {
           TerenID,
           UtilizatorID,
           Status: { [Op.ne]: 'Anulata' },
-          OraStart: { [Op.lt]: endDate },
-          OraFinal: { [Op.gt]: startDate },
+          OraStart: { [Op.lt]: plainFinal },
+          OraFinal: { [Op.gt]: plainStart },
         },
       });
 
@@ -75,8 +90,8 @@ exports.createRezervare = async (req, res) => {
       const waitlistRez = await Rezervare.create({
         UtilizatorID,
         TerenID,
-        OraStart: startDate,
-        OraFinal: endDate,
+        OraStart: plainStart,
+        OraFinal: plainFinal,
         Status: 'In Asteptare',
       });
       return res.status(201).json(waitlistRez);
@@ -92,9 +107,9 @@ exports.createRezervare = async (req, res) => {
     const newRezervare = await Rezervare.create({
       UtilizatorID,
       TerenID,
-      OraStart: startDate,
-      OraFinal: endDate,
-      Status: 'Confirmata',
+      OraStart: plainStart,
+      OraFinal: plainFinal,
+      Status: Status || 'Confirmata',
     });
 
     res.status(201).json(newRezervare);
