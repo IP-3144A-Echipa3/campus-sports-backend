@@ -19,6 +19,11 @@ const Utilizator = sequelize.define('Utilizator', {
     unique: true,
     field: 'email',
   },
+  Parola: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+    field: 'parola',
+  },
   Telefon: {
     type: DataTypes.STRING(20),
     allowNull: true,
