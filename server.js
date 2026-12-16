@@ -5,6 +5,8 @@ const sequelize = require('./config/database');
 const terenRoutes = require('./routes/terenRoutes');
 const utilizatorRoutes = require('./routes/utilizatorRoutes');
 const rezervariRoutes = require('./routes/rezervariRoutes');
+const waitlistRoutes = require('./routes/waitlistRoutes');
+const notificariRoutes = require('./routes/notificariRoutes');
 
 const app = express();
 
@@ -15,7 +17,9 @@ app.use(express.json());
 // Routes
 app.use('/api/terenuri', terenRoutes);
 app.use('/api/utilizatori', utilizatorRoutes);
-app.use('/api/rezervari', rezervariRoutes); 
+app.use('/api/rezervari', rezervariRoutes);
+app.use('/api/waitlist', waitlistRoutes);
+app.use('/api/notificari', notificariRoutes);
 
 const PORT = process.env.PORT || 3000;
 
