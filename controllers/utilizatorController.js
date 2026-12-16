@@ -1,11 +1,32 @@
 const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
 const Utilizator = require('../models/Utilizator');
+const { JWT_SECRET } = require('../middleware/authMiddleware');
 
 function sanitizeUser(user) {
   const plain = user && typeof user.toJSON === 'function' ? user.toJSON() : { ...user };
   delete plain.Parola;
   delete plain.parola;
   return plain;
+}
+
+function signUserToken(user) {
+  return jwt.sign(
+    {
+      UtilizatorID: user.UtilizatorID,
+      Email: user.Email,
+      TipUser: user.TipUser,
+    },
+    JWT_SECRET,
+    { expiresIn: '24h' }
+  );
+}
+
+function canManageUser(req, targetId) {
+  return (
+    req.user?.UtilizatorID === Number(targetId) ||
+    req.user?.TipUser === 'Admin'
+  );
 }
 
 // POST /api/utilizatori/register
@@ -45,7 +66,8 @@ exports.registerUser = async (req, res) => {
       Parola: hashedPassword,
     });
 
-    res.status(201).json(sanitizeUser(newUser));
+    const token = signUserToken(newUser);
+    res.status(201).json({ token, user: sanitizeUser(newUser) });
   } catch (error) {
     console.error('Error registering user:', error);
     res.status(500).json({ error: 'Eroare la înregistrarea utilizatorului.' });
@@ -78,7 +100,8 @@ exports.loginUser = async (req, res) => {
       return res.status(401).json({ error: 'Email sau parolă incorectă.' });
     }
 
-    res.status(200).json(sanitizeUser(user));
+    const token = signUserToken(user);
+    res.status(200).json({ token, user: sanitizeUser(user) });
   } catch (error) {
     console.error('Error logging in:', error);
     res.status(500).json({ error: 'Eroare la autentificare.' });
@@ -117,20 +140,51 @@ exports.getUserById = async (req, res) => {
 // PUT /api/utilizatori/:id
 exports.updateUser = async (req, res) => {
   try {
+    if (!canManageUser(req, req.params.id)) {
+      return res.status(403).json({ error: 'Acces interzis. Nu poți modifica acest cont.' });
+    }
+
     const body = req.body || {};
-    const { Nume, Email, Telefon, TipUser } = body;
+    const numeRaw = body.Nume ?? body.nume;
+    const emailRaw = body.Email ?? body.email;
+    const telefonRaw = body.Telefon ?? body.telefon;
+    const tipUserRaw = body.TipUser ?? body.tipUser;
     const parola = body.Parola ?? body.parola;
+
     const user = await Utilizator.findByPk(req.params.id);
     if (!user) {
       return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
     }
 
-    const updates = {
-      Nume,
-      Email: typeof Email === 'string' ? Email.trim().toLowerCase() : Email,
-      Telefon,
-      TipUser,
-    };
+    const updates = {};
+
+    if (numeRaw !== undefined) {
+      const trimmedNume = typeof numeRaw === 'string' ? numeRaw.trim() : '';
+      if (!trimmedNume) {
+        return res.status(400).json({ error: 'Numele complet este obligatoriu.' });
+      }
+      updates.Nume = trimmedNume;
+    }
+
+    if (telefonRaw !== undefined) {
+      updates.Telefon = typeof telefonRaw === 'string' ? telefonRaw.trim() : telefonRaw;
+    }
+
+    if (emailRaw !== undefined && emailRaw !== null && String(emailRaw).trim() !== '') {
+      const normalizedEmail = String(emailRaw).trim().toLowerCase();
+      if (normalizedEmail !== user.Email) {
+        const existing = await Utilizator.findOne({ where: { Email: normalizedEmail } });
+        if (existing && existing.UtilizatorID !== user.UtilizatorID) {
+          return res.status(400).json({ error: 'Acest email este deja înregistrat.' });
+        }
+        updates.Email = normalizedEmail;
+      }
+    }
+
+    if (tipUserRaw !== undefined && req.user?.TipUser === 'Admin') {
+      updates.TipUser = tipUserRaw;
+    }
+
     if (parola !== undefined && parola !== null && parola !== '') {
       if (typeof parola !== 'string' || parola.length < 6) {
         return res.status(400).json({ error: 'Parola trebuie să aibă minim 6 caractere.' });
@@ -146,9 +200,59 @@ exports.updateUser = async (req, res) => {
   }
 };
 
+// PUT /api/utilizatori/:id/password
+exports.updatePassword = async (req, res) => {
+  try {
+    if (!canManageUser(req, req.params.id)) {
+      return res.status(403).json({ error: 'Acces interzis. Nu poți schimba parola acestui cont.' });
+    }
+
+    const body = req.body || {};
+    const currentPassword = body.currentPassword;
+    const newPassword = body.newPassword;
+
+    if (
+      !currentPassword ||
+      typeof currentPassword !== 'string' ||
+      !newPassword ||
+      typeof newPassword !== 'string'
+    ) {
+      return res.status(400).json({ error: 'Parola curentă și parola nouă sunt obligatorii.' });
+    }
+
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'Parola nouă trebuie să aibă minim 6 caractere.' });
+    }
+
+    const user = await Utilizator.findByPk(req.params.id);
+    if (!user) {
+      return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
+    }
+
+    if (typeof user.Parola !== 'string' || !user.Parola.trim()) {
+      return res.status(401).json({ error: 'Parola curentă este incorectă.' });
+    }
+
+    const isMatch = await bcrypt.compare(currentPassword, user.Parola);
+    if (!isMatch) {
+      return res.status(401).json({ error: 'Parola curentă este incorectă.' });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    await user.update({ Parola: hashedPassword });
+    res.status(200).json({ message: 'Parola a fost actualizată cu succes.' });
+  } catch (error) {
+    console.error('Error updating password:', error);
+    res.status(500).json({ error: 'Eroare la actualizarea parolei.' });
+  }
+};
+
 // DELETE /api/utilizatori/:id
 exports.deleteUser = async (req, res) => {
   try {
+    if (!canManageUser(req, req.params.id)) {
+      return res.status(403).json({ error: 'Acces interzis. Nu poți șterge acest cont.' });
+    }
     const user = await Utilizator.findByPk(req.params.id);
     if (!user) {
       return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
