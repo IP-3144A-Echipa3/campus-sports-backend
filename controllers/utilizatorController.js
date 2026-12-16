@@ -22,6 +22,27 @@ function signUserToken(user) {
   );
 }
 
+const PHONE_REGEX = /^(\+40|0)[237]\d{8}$/;
+const PHONE_VALIDATION_ERROR =
+  'Numărul de telefon nu este valid (ex: 0740123456 sau +40740123456).';
+
+function normalizeAndValidatePhone(rawPhone) {
+  if (rawPhone === undefined || rawPhone === null) {
+    return { valid: true, value: rawPhone };
+  }
+  if (typeof rawPhone !== 'string') {
+    return { valid: false };
+  }
+  const normalized = rawPhone.replace(/[\s-]/g, '');
+  if (!normalized) {
+    return { valid: true, value: '' };
+  }
+  if (!PHONE_REGEX.test(normalized)) {
+    return { valid: false };
+  }
+  return { valid: true, value: normalized };
+}
+
 function canManageUser(req, targetId) {
   return (
     req.user?.UtilizatorID === Number(targetId) ||
@@ -49,6 +70,11 @@ exports.registerUser = async (req, res) => {
       return res.status(400).json({ error: 'Parola trebuie să aibă minim 6 caractere.' });
     }
 
+    const phoneCheck = normalizeAndValidatePhone(telefon);
+    if (!phoneCheck.valid) {
+      return res.status(400).json({ error: PHONE_VALIDATION_ERROR });
+    }
+
     const normalizedEmail = email.toLowerCase();
 
     const existingUser = await Utilizator.findOne({ where: { Email: normalizedEmail } });
@@ -61,7 +87,7 @@ exports.registerUser = async (req, res) => {
     const newUser = await Utilizator.create({
       Nume: nume,
       Email: normalizedEmail,
-      Telefon: typeof telefon === 'string' ? telefon.trim() : telefon,
+      Telefon: phoneCheck.value,
       TipUser: tipUser || 'Client',
       Parola: hashedPassword,
     });
@@ -167,7 +193,11 @@ exports.updateUser = async (req, res) => {
     }
 
     if (telefonRaw !== undefined) {
-      updates.Telefon = typeof telefonRaw === 'string' ? telefonRaw.trim() : telefonRaw;
+      const phoneCheck = normalizeAndValidatePhone(telefonRaw);
+      if (!phoneCheck.valid) {
+        return res.status(400).json({ error: PHONE_VALIDATION_ERROR });
+      }
+      updates.Telefon = phoneCheck.value;
     }
 
     if (emailRaw !== undefined && emailRaw !== null && String(emailRaw).trim() !== '') {
