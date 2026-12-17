@@ -1,6 +1,7 @@
 const ListaAsteptare = require('../models/ListaAsteptare');
 const Rezervare = require('../models/Rezervare');
 const Teren = require('../models/Teren');
+const BlocajMentenanta = require('../models/BlocajMentenanta');
 
 function normalizeDateStr(val) {
   const match = String(val || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
@@ -68,6 +69,18 @@ exports.joinWaitlist = async (req, res) => {
     }
     if (!teren.Disponibil) {
       return res.status(400).json({ error: 'Terenul este indisponibil momentan.' });
+    }
+
+    const maintenanceBlock = await BlocajMentenanta.findOne({
+      where: {
+        TerenID: terenId,
+        DataBlocaj: dateStr,
+      },
+    });
+    if (maintenanceBlock) {
+      return res.status(400).json({
+        error: `Terenul este blocat pentru mentenanță în această dată (${maintenanceBlock.Motiv || 'Mentenanță suprafață'}).`,
+      });
     }
 
     const confirmedBookings = await Rezervare.findAll({

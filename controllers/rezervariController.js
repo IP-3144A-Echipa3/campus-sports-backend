@@ -1,9 +1,12 @@
-const { Op } = require('sequelize');
+const fs = require('fs');
+const { Op, fn, col } = require('sequelize');
+const PDFDocument = require('pdfkit');
 const Rezervare = require('../models/Rezervare');
 const Teren = require('../models/Teren');
 const Utilizator = require('../models/Utilizator');
 const ListaAsteptare = require('../models/ListaAsteptare');
 const Notificare = require('../models/Notificare');
+const BlocajMentenanta = require('../models/BlocajMentenanta');
 const {
   sendBookingConfirmationEmail,
   sendBookingCancellationEmail,
@@ -180,6 +183,19 @@ exports.createRezervare = async (req, res) => {
       return res.status(400).json({ error: 'Terenul este indisponibil momentan.' });
     }
 
+    const bookingDatePart = formatDatePart(plainStart);
+    const maintenanceBlock = await BlocajMentenanta.findOne({
+      where: {
+        TerenID: Number(TerenID),
+        DataBlocaj: bookingDatePart,
+      },
+    });
+    if (maintenanceBlock) {
+      return res.status(400).json({
+        error: `Terenul este blocat pentru mentenanță în această dată (${maintenanceBlock.Motiv || 'Mentenanță suprafață'}).`,
+      });
+    }
+
     // Check existing active (confirmed) bookings using plain strings
     const overlappingConfirmed = await Rezervare.findOne({
       where: {
@@ -352,5 +368,344 @@ exports.deleteRezervare = async (req, res) => {
   } catch (error) {
     console.error('Error deleting rezervare:', error);
     res.status(500).json({ error: 'Eroare la ștergerea rezervării.' });
+  }
+};
+
+// GET /api/rezervari/stats
+exports.getRezervariStats = async (req, res) => {
+  try {
+    const [statusRows, facilityRows, peakHourRows, terenuri] = await Promise.all([
+      Rezervare.findAll({
+        attributes: [
+          'Status',
+          [fn('COUNT', col('rezervareid')), 'count'],
+        ],
+        group: [col('status')],
+        raw: true,
+      }),
+      Rezervare.findAll({
+        attributes: [
+          'TerenID',
+          [fn('COUNT', col('rezervareid')), 'count'],
+        ],
+        group: [col('terenid')],
+        order: [[fn('COUNT', col('rezervareid')), 'DESC']],
+        raw: true,
+      }),
+      Rezervare.findAll({
+        attributes: [
+          [fn('TO_CHAR', col('orastart'), 'HH24:00'), 'oraInceput'],
+          [fn('COUNT', col('rezervareid')), 'count'],
+        ],
+        where: {
+          Status: { [Op.ne]: 'Anulata' },
+        },
+        group: [fn('TO_CHAR', col('orastart'), 'HH24:00')],
+        order: [[fn('COUNT', col('rezervareid')), 'DESC']],
+        raw: true,
+      }),
+      Teren.findAll({ raw: true }),
+    ]);
+
+    let totalBookings = 0;
+    let canceledBookings = 0;
+    let activeBookings = 0;
+
+    statusRows.forEach((row) => {
+      const count = Number(row.count) || 0;
+      totalBookings += count;
+      if (row.Status === 'Anulata') {
+        canceledBookings += count;
+      } else {
+        activeBookings += count;
+      }
+    });
+
+    const cancellationRate =
+      totalBookings > 0
+        ? Number(((canceledBookings / totalBookings) * 100).toFixed(1))
+        : 0;
+
+    const terenMap = {};
+    terenuri.forEach((t) => {
+      terenMap[Number(t.TerenID)] = t;
+    });
+
+    const bookingsByFacility = facilityRows
+      .map((row) => {
+        const terenId = Number(row.TerenID);
+        const teren = terenMap[terenId];
+        return {
+          terenId,
+          numeTeren: teren?.Denumire || `Teren #${terenId}`,
+          sport: teren?.Sport || '—',
+          count: Number(row.count) || 0,
+        };
+      })
+      .sort((a, b) => b.count - a.count);
+
+    const peakHours = peakHourRows
+      .map((row) => ({
+        oraInceput: row.oraInceput,
+        count: Number(row.count) || 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    res.status(200).json({
+      totalBookings,
+      activeBookings,
+      canceledBookings,
+      cancellationRate,
+      bookingsByFacility,
+      peakHours,
+    });
+  } catch (error) {
+    console.error('Error generating reservation stats:', error);
+    res.status(500).json({ error: 'Eroare la calcularea statisticilor.' });
+  }
+};
+
+function escapeCsvCell(value) {
+  const str = String(value ?? '');
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+// GET /api/rezervari/export
+exports.exportRezervari = async (req, res) => {
+  try {
+    const format = String(req.query.format || 'csv').trim().toLowerCase();
+    if (format !== 'csv' && format !== 'pdf') {
+      return res.status(400).json({ error: 'Format invalid. Folosește csv sau pdf.' });
+    }
+
+    const startDate = formatDatePart(req.query.startDate);
+    const endDate = formatDatePart(req.query.endDate);
+
+    if (startDate && endDate && startDate > endDate) {
+      return res.status(400).json({
+        error: 'Data de început nu poate fi ulterioară datei de sfârșit.',
+      });
+    }
+
+    const whereClause = {};
+    if (startDate && endDate) {
+      whereClause.OraStart = {
+        [Op.gte]: `${startDate} 00:00:00`,
+        [Op.lte]: `${endDate} 23:59:59`,
+      };
+    } else if (startDate) {
+      whereClause.OraStart = { [Op.gte]: `${startDate} 00:00:00` };
+    } else if (endDate) {
+      whereClause.OraStart = { [Op.lte]: `${endDate} 23:59:59` };
+    }
+
+    const [rezervari, terenuri, utilizatori] = await Promise.all([
+      Rezervare.findAll({
+        where: whereClause,
+        order: [['OraStart', 'ASC']],
+        raw: true,
+      }),
+      Teren.findAll({ raw: true }),
+      Utilizator.findAll({
+        attributes: { exclude: ['Parola'] },
+        raw: true,
+      }),
+    ]);
+
+    const terenMap = {};
+    terenuri.forEach((t) => {
+      terenMap[Number(t.TerenID)] = t;
+    });
+
+    const userMap = {};
+    utilizatori.forEach((u) => {
+      userMap[Number(u.UtilizatorID)] = u;
+    });
+
+    const rows = rezervari.map((rez) => {
+      const teren = terenMap[Number(rez.TerenID)];
+      const user = userMap[Number(rez.UtilizatorID)];
+      return {
+        id: rez.RezervareID,
+        teren: teren?.Denumire || `Teren #${rez.TerenID}`,
+        sport: teren?.Sport || '—',
+        utilizator: user?.Nume || `Utilizator #${rez.UtilizatorID}`,
+        email: user?.Email || '—',
+        data: formatDatePart(rez.OraStart),
+        oraInceput: formatHourPart(rez.OraStart),
+        oraSfarsit: formatHourPart(rez.OraFinal),
+        status: rez.Status || 'Confirmata',
+      };
+    });
+
+    const startLabel = startDate || 'toate';
+    const endLabel = endDate || 'toate';
+
+    if (format === 'csv') {
+      const headers = [
+        'ID',
+        'Teren',
+        'Sport',
+        'Utilizator',
+        'Email',
+        'Data',
+        'Ora Început',
+        'Ora Sfârșit',
+        'Status',
+      ];
+      const csvLines = [
+        headers.map(escapeCsvCell).join(','),
+        ...rows.map((r) =>
+          [
+            r.id,
+            r.teren,
+            r.sport,
+            r.utilizator,
+            r.email,
+            r.data,
+            r.oraInceput,
+            r.oraSfarsit,
+            r.status,
+          ]
+            .map(escapeCsvCell)
+            .join(',')
+        ),
+      ];
+      const csvContent = '\uFEFF' + csvLines.join('\r\n');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="rezervari_${startLabel}_${endLabel}.csv"`
+      );
+      return res.status(200).send(csvContent);
+    }
+
+    // PDF report generation
+    const doc = new PDFDocument({
+      size: 'A4',
+      layout: 'landscape',
+      margin: 36,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="rezervari_${startLabel}_${endLabel}.pdf"`
+    );
+    doc.pipe(res);
+
+    const arialRegular = 'C:\\Windows\\Fonts\\arial.ttf';
+    const arialBold = 'C:\\Windows\\Fonts\\arialbd.ttf';
+    let fontRegular = 'Helvetica';
+    let fontBold = 'Helvetica-Bold';
+    if (fs.existsSync(arialRegular) && fs.existsSync(arialBold)) {
+      doc.registerFont('ReportRegular', arialRegular);
+      doc.registerFont('ReportBold', arialBold);
+      fontRegular = 'ReportRegular';
+      fontBold = 'ReportBold';
+    }
+
+    const columns = [
+      { label: 'ID', width: 38 },
+      { label: 'Teren', width: 135 },
+      { label: 'Sport', width: 75 },
+      { label: 'Utilizator', width: 120 },
+      { label: 'Email', width: 165 },
+      { label: 'Data', width: 72 },
+      { label: 'Interval', width: 82 },
+      { label: 'Status', width: 82 },
+    ];
+
+    const tableWidth = columns.reduce((sum, c) => sum + c.width, 0);
+    const startX = 36;
+
+    const drawHeader = () => {
+      doc.font(fontBold).fontSize(16).fillColor('#0f172a').text(
+        'Raport Rezervări Campus Sports Booking',
+        startX,
+        36
+      );
+      doc.font(fontRegular).fontSize(10).fillColor('#475569').text(
+        `Perioada: ${startDate || 'Început'} – ${endDate || 'Prezent'}   |   Total rezervări: ${rows.length}`,
+        startX,
+        58
+      );
+    };
+
+    const drawTableHeader = (yPos) => {
+      doc.rect(startX, yPos, tableWidth, 22).fill('#1e293b');
+      let xPos = startX;
+      doc.font(fontBold).fontSize(9).fillColor('#ffffff');
+      columns.forEach((colDef) => {
+        doc.text(colDef.label, xPos + 5, yPos + 6, {
+          width: colDef.width - 10,
+          ellipsis: true,
+        });
+        xPos += colDef.width;
+      });
+      return yPos + 22;
+    };
+
+    drawHeader();
+    let y = drawTableHeader(84);
+
+    if (rows.length === 0) {
+      doc.font(fontRegular).fontSize(11).fillColor('#64748b').text(
+        'Nu există rezervări în intervalul selectat.',
+        startX,
+        y + 16
+      );
+    } else {
+      rows.forEach((r, idx) => {
+        if (y + 22 > doc.page.height - 36) {
+          doc.addPage({ size: 'A4', layout: 'landscape', margin: 36 });
+          y = drawTableHeader(36);
+        }
+
+        if (idx % 2 === 1) {
+          doc.rect(startX, y, tableWidth, 20).fill('#f8fafc');
+        }
+        doc
+          .moveTo(startX, y + 20)
+          .lineTo(startX + tableWidth, y + 20)
+          .strokeColor('#e2e8f0')
+          .lineWidth(0.5)
+          .stroke();
+
+        const values = [
+          `#${r.id}`,
+          r.teren,
+          r.sport,
+          r.utilizator,
+          r.email,
+          r.data,
+          `${r.oraInceput} - ${r.oraSfarsit}`,
+          r.status,
+        ];
+
+        let xPos = startX;
+        doc.font(fontRegular).fontSize(8.5).fillColor('#0f172a');
+        values.forEach((val, colIdx) => {
+          doc.text(String(val), xPos + 5, y + 6, {
+            width: columns[colIdx].width - 10,
+            lineBreak: false,
+            ellipsis: true,
+          });
+          xPos += columns[colIdx].width;
+        });
+
+        y += 20;
+      });
+    }
+
+    doc.end();
+  } catch (error) {
+    console.error('Error exporting reservations:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Eroare la exportul rezervărilor.' });
+    }
   }
 };
