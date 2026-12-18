@@ -3,25 +3,47 @@ const Teren = require('../models/Teren');
 const Rezervare = require('../models/Rezervare');
 const BlocajMentenanta = require('../models/BlocajMentenanta');
 
+const DATE_REGEX = new RegExp('^(\\d{4}-\\d{2}-\\d{2})');
+const SHORT_TIME_REGEX = new RegExp('^\\d{2}:\\d{2}$');
+
 function getLocalTodayStr() {
   const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-    now.getDate()
-  ).padStart(2, '0')}`;
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return year + '-' + month + '-' + day;
 }
 
 function normalizeDateStr(val) {
-  const match = String(val || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  const match = String(val || '').trim().match(DATE_REGEX);
   return match ? match[1] : '';
 }
 
 function normalizeTimeStr(val) {
   const str = String(val || '').trim();
-  if (/^\d{2}:\d{2}$/.test(str)) return `${str}:00`;
+  if (SHORT_TIME_REGEX.test(str)) {
+    return str + ':00';
+  }
   return str;
 }
 
-// GET /api/terenuri
+function parseBoolean(val, defaultVal = true) {
+  if (val === undefined || val === null || val === '') return defaultVal;
+  if (typeof val === 'boolean') return val;
+  const str = String(val).trim().toLowerCase();
+  if (str === 'true' || str === '1' || str === 'activ') return true;
+  if (str === 'false' || str === '0' || str === 'inactiv') return false;
+  return Boolean(val);
+}
+
+function parseMaxOreConsecutive(rawValue) {
+  const num = Number(rawValue);
+  if (!Number.isInteger(num) || num < 1 || num > 12) {
+    return null;
+  }
+  return num;
+}
+
 exports.getTerenuri = async (req, res) => {
   try {
     const terenuri = await Teren.findAll({
@@ -34,7 +56,6 @@ exports.getTerenuri = async (req, res) => {
   }
 };
 
-// GET /api/terenuri/:id
 exports.getTerenById = async (req, res) => {
   try {
     const teren = await Teren.findByPk(req.params.id);
@@ -48,7 +69,6 @@ exports.getTerenById = async (req, res) => {
   }
 };
 
-// POST /api/terenuri
 exports.createTeren = async (req, res) => {
   try {
     const body = req.body || {};
@@ -58,9 +78,29 @@ exports.createTeren = async (req, res) => {
     const oraInchidere = body.OraInchidere;
     const tarifOrar = body.TarifOrar ?? body.Tarif;
     const disponibil = body.Disponibil ?? body.Activ;
+    const rawMaxOre = body.MaxOreConsecutive ?? body.maxOreConsecutive;
 
     if (!denumire || !String(denumire).trim() || !sport || !String(sport).trim()) {
       return res.status(400).json({ error: 'Denumirea terenului și sportul sunt obligatorii.' });
+    }
+
+    let maxOreConsecutive = 2;
+    if (rawMaxOre !== undefined && rawMaxOre !== '') {
+      const parsed = parseMaxOreConsecutive(rawMaxOre);
+      if (parsed === null) {
+        return res.status(400).json({
+          error: 'Numărul maxim de ore consecutive trebuie să fie un număr întreg între 1 și 12.',
+        });
+      }
+      maxOreConsecutive = parsed;
+    }
+
+    let imagineUrl = null;
+    if (req.file) {
+      imagineUrl = '/uploads/terenuri/' + req.file.filename;
+    } else if (body.ImagineUrl !== undefined || body.imagineUrl !== undefined) {
+      const rawUrl = String(body.ImagineUrl ?? body.imagineUrl ?? '').trim();
+      imagineUrl = rawUrl || null;
     }
 
     const newTeren = await Teren.create({
@@ -69,7 +109,9 @@ exports.createTeren = async (req, res) => {
       OraInchidere: normalizeTimeStr(oraInchidere || '22:00:00'),
       Sport: String(sport).trim(),
       TarifOrar: Number(tarifOrar) || 0,
-      Disponibil: disponibil !== undefined ? Boolean(disponibil) : true,
+      Disponibil: parseBoolean(disponibil, true),
+      ImagineUrl: imagineUrl,
+      MaxOreConsecutive: maxOreConsecutive,
     });
     res.status(201).json(newTeren);
   } catch (error) {
@@ -78,7 +120,6 @@ exports.createTeren = async (req, res) => {
   }
 };
 
-// PUT /api/terenuri/:id
 exports.updateTeren = async (req, res) => {
   try {
     const { id } = req.params;
@@ -88,6 +129,7 @@ exports.updateTeren = async (req, res) => {
     const oraDeschidere = body.OraDeschidere;
     const oraInchidere = body.OraInchidere;
     const tarifOrar = body.TarifOrar ?? body.Tarif;
+    const rawMaxOre = body.MaxOreConsecutive ?? body.maxOreConsecutive;
     const disponibil =
       body.Disponibil !== undefined
         ? body.Disponibil
@@ -131,7 +173,23 @@ exports.updateTeren = async (req, res) => {
       updates.TarifOrar = numericTarif;
     }
     if (disponibil !== undefined) {
-      updates.Disponibil = Boolean(disponibil);
+      updates.Disponibil = parseBoolean(disponibil, teren.Disponibil);
+    }
+    if (rawMaxOre !== undefined && rawMaxOre !== '') {
+      const parsed = parseMaxOreConsecutive(rawMaxOre);
+      if (parsed === null) {
+        return res.status(400).json({
+          error: 'Numărul maxim de ore consecutive trebuie să fie un număr întreg între 1 și 12.',
+        });
+      }
+      updates.MaxOreConsecutive = parsed;
+    }
+
+    if (req.file) {
+      updates.ImagineUrl = '/uploads/terenuri/' + req.file.filename;
+    } else if (body.ImagineUrl !== undefined || body.imagineUrl !== undefined) {
+      const rawUrl = String(body.ImagineUrl ?? body.imagineUrl ?? '').trim();
+      updates.ImagineUrl = rawUrl || null;
     }
 
     await teren.update(updates);
@@ -142,7 +200,35 @@ exports.updateTeren = async (req, res) => {
   }
 };
 
-// DELETE /api/terenuri/:id
+exports.updateTerenImage = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const body = req.body || {};
+    const teren = await Teren.findByPk(id);
+    if (!teren) {
+      return res.status(404).json({ error: 'Terenul nu a fost găsit.' });
+    }
+
+    let newImagineUrl;
+    if (req.file) {
+      newImagineUrl = '/uploads/terenuri/' + req.file.filename;
+    } else if (body.ImagineUrl !== undefined || body.imagineUrl !== undefined) {
+      const rawUrl = String(body.ImagineUrl ?? body.imagineUrl ?? '').trim();
+      newImagineUrl = rawUrl || null;
+    } else {
+      return res.status(400).json({
+        error: 'Te rugăm să încarci o imagine sau să introduci un URL valid.',
+      });
+    }
+
+    await teren.update({ ImagineUrl: newImagineUrl });
+    res.status(200).json(teren);
+  } catch (error) {
+    console.error('Error updating teren image:', error);
+    res.status(500).json({ error: 'Eroare la actualizarea imaginii terenului.' });
+  }
+};
+
 exports.deleteTeren = async (req, res) => {
   try {
     const { id } = req.params;
@@ -181,7 +267,6 @@ exports.deleteTeren = async (req, res) => {
   }
 };
 
-// GET /api/terenuri/:id/maintenance
 exports.getMaintenanceBlocks = async (req, res) => {
   try {
     const terenId = Number(req.params.id);
@@ -204,7 +289,6 @@ exports.getMaintenanceBlocks = async (req, res) => {
   }
 };
 
-// POST /api/terenuri/:id/maintenance
 exports.addMaintenanceBlock = async (req, res) => {
   try {
     const terenId = Number(req.params.id);
@@ -248,7 +332,6 @@ exports.addMaintenanceBlock = async (req, res) => {
   }
 };
 
-// DELETE /api/terenuri/:id/maintenance/:blocajId
 exports.removeMaintenanceBlock = async (req, res) => {
   try {
     const terenId = Number(req.params.id);

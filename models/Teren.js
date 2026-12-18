@@ -31,6 +31,17 @@ const Teren = sequelize.define('Teren', {
     type: DataTypes.BOOLEAN,
     defaultValue: true,
   },
+  ImagineUrl: {
+    type: DataTypes.STRING(500),
+    allowNull: true,
+    field: 'imagineurl',
+  },
+  MaxOreConsecutive: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 2,
+    field: 'maxoreconsecutive',
+  },
 }, {
   tableName: 'terenuri',
   timestamps: false,
