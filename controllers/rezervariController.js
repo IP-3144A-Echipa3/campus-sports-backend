@@ -156,18 +156,34 @@ function toPlainTimestamp(val) {
 // POST /api/rezervari
 exports.createRezervare = async (req, res) => {
   try {
-    const { UtilizatorID, TerenID, OraStart, OraFinal, Status } = req.body;
+    const {
+      UtilizatorID,
+      TerenID,
+      OraStart,
+      OraFinal,
+      DataRezervare,
+      OraInceput,
+      OraSfarsit,
+      Status,
+    } = req.body || {};
 
-    if (!UtilizatorID || !TerenID || !OraStart || !OraFinal) {
+    const rawStart = OraStart || (DataRezervare && OraInceput ? `${DataRezervare} ${OraInceput}` : null);
+    const rawFinal = OraFinal || (DataRezervare && OraSfarsit ? `${DataRezervare} ${OraSfarsit}` : null);
+
+    if (!UtilizatorID || !TerenID || !rawStart || !rawFinal) {
       return res.status(400).json({ error: 'Toate câmpurile sunt obligatorii.' });
     }
 
-    const plainStart = toPlainTimestamp(OraStart);
-    const plainFinal = toPlainTimestamp(OraFinal);
+    const plainStart = toPlainTimestamp(rawStart);
+    const plainFinal = toPlainTimestamp(rawFinal);
+    if (!plainStart || !plainFinal) {
+      return res.status(400).json({ error: 'Interval orar invalid.' });
+    }
+
     const startDate = new Date(plainStart.replace(' ', 'T'));
     const endDate = new Date(plainFinal.replace(' ', 'T'));
 
-    if (!plainStart || !plainFinal || isNaN(startDate) || isNaN(endDate) || startDate >= endDate) {
+    if (isNaN(startDate) || isNaN(endDate) || startDate >= endDate) {
       return res.status(400).json({ error: 'Interval orar invalid.' });
     }
 
@@ -183,6 +199,21 @@ exports.createRezervare = async (req, res) => {
       return res.status(400).json({ error: 'Terenul este indisponibil momentan.' });
     }
 
+    const durationHours = (endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60);
+    const maxOre = Number(teren.MaxOreConsecutive) || 2;
+
+    if (!Number.isInteger(durationHours) || durationHours < 1) {
+      return res.status(400).json({
+        error: 'Durata rezervării trebuie să fie de cel puțin o oră (număr întreg de ore).',
+      });
+    }
+
+    if (durationHours > maxOre) {
+      return res.status(400).json({
+        error: `Poți rezerva maxim ${maxOre} ore consecutive pentru acest teren.`,
+      });
+    }
+
     const bookingDatePart = formatDatePart(plainStart);
     const maintenanceBlock = await BlocajMentenanta.findOne({
       where: {
@@ -191,7 +222,7 @@ exports.createRezervare = async (req, res) => {
       },
     });
     if (maintenanceBlock) {
-      return res.status(400).json({
+      return res.status(409).json({
         error: `Terenul este blocat pentru mentenanță în această dată (${maintenanceBlock.Motiv || 'Mentenanță suprafață'}).`,
       });
     }
@@ -237,7 +268,7 @@ exports.createRezervare = async (req, res) => {
     // Standard confirmed booking check
     if (overlappingConfirmed) {
       return res.status(409).json({
-        error: 'Terenul este deja rezervat în acest interval orar. Poți intra pe lista de așteptare.',
+        error: 'Unul sau mai multe intervale orare selectate sunt deja ocupate.',
       });
     }
 
